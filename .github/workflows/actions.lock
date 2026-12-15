@@ -14,7 +14,7 @@ workflows:
         - 'docker/metadata-action@v6.2.0'
         - 'docker/setup-buildx-action@v4.4.1'
         - 'docker/setup-qemu-action@v3.7.0'
-        - 'sigstore/cosign-installer@v4.0.0'
+        - 'sigstore/cosign-installer@v4.1.4'
 dependencies:
     'actions/checkout@v4.4.0':
         ref: 'v4.4.0'
@@ -56,8 +56,8 @@ dependencies:
         commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
         owner_id: 9919
         repo_id: 1217640442
-    'sigstore/cosign-installer@v4.0.0':
-        ref: 'v4.0.0'
-        commit: 'sha1-faadad0cce49287aee09b3a48701e75088a2c6ad'
+    'sigstore/cosign-installer@v4.1.4':
+        ref: 'v4.1.4'
+        commit: 'sha1-881c63bd87e38389154debd8331404ce7ca8a3ab'
         owner_id: 71096353
         repo_id: 351211695
