@@ -3,11 +3,14 @@
 # Copyright The Podplane Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Fingerprint generator configuration, dependencies, API sources, and output.
+# Fingerprint the OpenAPI generator's API sources and output, so the pre-commit
+# hook catches API changes without regenerating. Dependencies aren't included,
+# so Dependabot's go.mod updates pass; CI regenerates the output and fails if a
+# dependency update changes it.
 set -eu
 export LC_ALL=C
 
-set -- Makefile go.mod go.sum config/boilerplate/go.txt \
+set -- config/boilerplate/go.txt \
     scripts/openapi-fingerprint.sh internal/openapi/zz_generated.openapi.go
 for file in internal/secretsapi/*.go; do
     case "$file" in
