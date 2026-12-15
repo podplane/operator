@@ -3,9 +3,10 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
-    '.github/workflows/ci.yml':
+    '.github/workflows/ci.yaml':
         - 'actions/checkout@v4.4.0'
         - 'actions/setup-go@v5.6.0'
+        - 'github/gh-actions-lock@verify/v0.5.1'
     '.github/workflows/release.yml':
         - 'actions/checkout@v4.4.0'
         - 'docker/build-push-action@v6.19.2'
@@ -50,6 +51,11 @@ dependencies:
         commit: 'sha1-c7c53464625b32c7a7e944ae62b3e17d2b600130'
         owner_id: 5429470
         repo_id: 288487894
+    'github/gh-actions-lock@verify/v0.5.1':
+        ref: 'verify/v0.5.1'
+        commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
+        owner_id: 9919
+        repo_id: 1217640442
     'sigstore/cosign-installer@v4.0.0':
         ref: 'v4.0.0'
         commit: 'sha1-faadad0cce49287aee09b3a48701e75088a2c6ad'
