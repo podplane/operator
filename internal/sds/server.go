@@ -151,7 +151,7 @@ func requestCallbacks(certificates certificateFlags) serverv3.CallbackFuncs {
 		}
 		return nil
 	}
-	stream := func(_ int64, request *cachev3.Request) error {
+	stream := func(_ context.Context, _ int64, request *cachev3.Request) error {
 		if detail := request.GetErrorDetail(); detail != nil {
 			message := detail.GetMessage()
 			if len(message) > 256 {
@@ -163,7 +163,7 @@ func requestCallbacks(certificates certificateFlags) serverv3.CallbackFuncs {
 	}
 	return serverv3.CallbackFuncs{
 		StreamRequestFunc: stream,
-		FetchRequestFunc:  func(_ context.Context, request *cachev3.Request) error { return stream(0, request) },
+		FetchRequestFunc:  func(ctx context.Context, request *cachev3.Request) error { return stream(ctx, 0, request) },
 	}
 }
 
