@@ -136,6 +136,14 @@ func Load(path string) (File, error) {
 			return File{}, fmt.Errorf("providers.%s.name must be omitted or match the provider map key", name)
 		}
 		p.Name = name
+		if p.RecoveryWindowDays != 0 {
+			if p.Kind != "aws" || p.ObjectType == "ssmparameter" {
+				return File{}, fmt.Errorf("providers.%s.recovery_window_days applies only to AWS Secrets Manager providers", name)
+			}
+			if p.RecoveryWindowDays < 7 || p.RecoveryWindowDays > 30 {
+				return File{}, fmt.Errorf("providers.%s.recovery_window_days must be between 7 and 30", name)
+			}
+		}
 		f.Secrets.Providers[name] = p
 	}
 	if len(f.IngressCertificates.Domains) > 0 {

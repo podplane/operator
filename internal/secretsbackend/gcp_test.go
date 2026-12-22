@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
@@ -41,6 +43,10 @@ type fakeGCPSecrets struct {
 	failDelete   bool
 	delayDestroy bool
 	beforeRPC    func(string) error
+	// created is the last secret CreateSecret was asked for, and enabled the
+	// version names EnableSecretVersion was asked to enable.
+	created *secretmanagerpb.Secret
+	enabled []string
 }
 
 // CreateSecret reserves an absent object without adding any version.
@@ -51,6 +57,7 @@ func (f *fakeGCPSecrets) CreateSecret(_ context.Context, r *secretmanagerpb.Crea
 		return nil, status.Error(codes.AlreadyExists, "exists")
 	}
 	f.name = r.Parent + "/secrets/" + r.SecretId
+	f.created = proto.Clone(r.Secret).(*secretmanagerpb.Secret)
 	f.revision++
 	f.etag = fmt.Sprintf("etag-%d", f.revision)
 	return &secretmanagerpb.Secret{Name: f.name, Etag: f.etag}, nil
@@ -105,7 +112,7 @@ func (f *fakeGCPSecrets) AddSecretVersion(_ context.Context, r *secretmanagerpb.
 // version finds a version while the caller holds the mutex.
 func (f *fakeGCPSecrets) version(name string) (*secretmanagerpb.SecretVersion, error) {
 	for i, v := range f.versions {
-		if v.Name == name || strings.HasSuffix(name, "/latest") && i == len(f.versions)-1 {
+		if v.Name == name || name == f.name+"/versions/latest" && i == len(f.versions)-1 {
 			return v, nil
 		}
 	}
@@ -179,6 +186,9 @@ func (f *fakeGCPSecrets) DisableSecretVersion(_ context.Context, r *secretmanage
 
 // EnableSecretVersion restores a retained version.
 func (f *fakeGCPSecrets) EnableSecretVersion(_ context.Context, r *secretmanagerpb.EnableSecretVersionRequest) (*secretmanagerpb.SecretVersion, error) {
+	f.mu.Lock()
+	f.enabled = append(f.enabled, r.Name)
+	f.mu.Unlock()
 	return f.change(r.Name, secretmanagerpb.SecretVersion_ENABLED, r.Etag)
 }
 
@@ -215,7 +225,7 @@ func newTestGCPBackend(t *testing.T) (*GCPSecretManagerBackend, *fakeGCPSecrets)
 	secretmanagerpb.RegisterSecretManagerServiceServer(s, f)
 	go func() { _ = s.Serve(l) }()
 	t.Cleanup(s.Stop)
-	c, err := secretmanager.NewClient(context.Background(), option.WithoutAuthentication(), option.WithEndpoint("passthrough:///fake"), option.WithGRPCDialOption(grpc.WithInsecure()), option.WithGRPCDialOption(grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return l.Dial() })))
+	c, err := secretmanager.NewClient(context.Background(), option.WithoutAuthentication(), option.WithEndpoint("passthrough:///fake"), option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())), option.WithGRPCDialOption(grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return l.Dial() })))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,16 +320,67 @@ func TestGCPCreateOnce(t *testing.T) {
 	}
 }
 
-// TestGCPFailedInitialization refuses automatic takeover of an abandoned empty object.
+// TestGCPCreateRollsBackFailedInitialization deletes the empty secret Create
+// made when its first version fails, even after the caller's context ends.
+func TestGCPCreateRollsBackFailedInitialization(t *testing.T) {
+	g, f := newTestGCPBackend(t)
+	ks := Keyspace{Prefix: "cluster", Namespace: "ns", BindingName: "binding"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.failAdd = true
+	f.beforeRPC = func(method string) error {
+		if strings.HasSuffix(method, "/AddSecretVersion") {
+			cancel()
+		}
+		return nil
+	}
+	_, err := g.Create(ctx, ks, "key", []byte("first"), false)
+	if code := status.Code(err); code != codes.PermissionDenied && code != codes.Canceled {
+		t.Fatalf("create returned %v, want the version add error", err)
+	}
+	f.mu.Lock()
+	rolledBack := f.name == ""
+	f.failAdd, f.beforeRPC = false, nil
+	f.mu.Unlock()
+	if !rolledBack {
+		t.Fatal("empty secret was not rolled back")
+	}
+	if _, err := g.Create(context.Background(), ks, "key", []byte("second"), false); err != nil {
+		t.Fatalf("create after rollback: %v", err)
+	}
+	if len(f.values) != 1 || string(f.values[0]) != "second" {
+		t.Fatal("create after rollback did not initialize the secret")
+	}
+}
+
+// TestGCPCreateReportsFailedRollback returns the version add error, noting
+// that the empty secret remains, when the rollback delete also fails.
+func TestGCPCreateReportsFailedRollback(t *testing.T) {
+	g, f := newTestGCPBackend(t)
+	ks := Keyspace{Prefix: "cluster", Namespace: "ns", BindingName: "binding"}
+	f.failAdd, f.failDelete = true, true
+	_, err := g.Create(context.Background(), ks, "key", []byte("first"), false)
+	if status.Code(err) != codes.PermissionDenied || !strings.Contains(err.Error(), "rollback failed") {
+		t.Fatalf("create returned %v, want the add error and the rollback failure", err)
+	}
+	if f.name == "" {
+		t.Fatal("secret vanished although its rollback failed")
+	}
+}
+
+// TestGCPFailedInitialization refuses automatic takeover of an empty object
+// that another creator made and has not initialized.
 func TestGCPFailedInitialization(t *testing.T) {
 	g, f := newTestGCPBackend(t)
 	ctx := context.Background()
 	ks := Keyspace{Prefix: "cluster", Namespace: "ns", BindingName: "binding"}
-	f.failAdd = true
-	if _, err := g.Create(ctx, ks, "key", []byte("first"), false); err == nil {
-		t.Fatal("initialization unexpectedly succeeded")
+	id, err := ks.GCPSecretID("key")
+	if err != nil {
+		t.Fatal(err)
 	}
-	f.failAdd = false
+	if _, err := f.CreateSecret(ctx, &secretmanagerpb.CreateSecretRequest{Parent: g.parent(), SecretId: id, Secret: &secretmanagerpb.Secret{}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := g.Create(ctx, ks, "key", []byte("second"), false); !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("takeover: %v", err)
 	}
@@ -570,5 +631,56 @@ func TestGCPDestroyVersionRequiresArchivedVersion(t *testing.T) {
 	}
 	if destroy {
 		t.Fatal("already destroyed version should be skipped")
+	}
+}
+
+// TestGCPRestoreEnablesLatestByName checks restore resolves the latest alias
+// and enables that version by name, and leaves an active secret alone.
+func TestGCPRestoreEnablesLatestByName(t *testing.T) {
+	g, f := newTestGCPBackend(t)
+	ctx := context.Background()
+	ks := Keyspace{Prefix: "cluster", Namespace: "ns", BindingName: "binding"}
+	if _, err := g.Create(ctx, ks, "key", []byte("first"), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Update(ctx, ks, "key", []byte("second"), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Restore(ctx, ks, "key"); err != nil {
+		t.Fatalf("restoring an active secret: %v", err)
+	}
+	if len(f.enabled) != 0 {
+		t.Fatalf("restoring an active secret enabled %q, want nothing", f.enabled)
+	}
+	if err := g.Archive(ctx, ks, "key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Restore(ctx, ks, "key"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{f.versions[1].Name}; !slices.Equal(f.enabled, want) {
+		t.Fatalf("restore enabled %q, want %q", f.enabled, want)
+	}
+	if _, err := g.Restore(ctx, ks, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("restoring a missing secret returned %v, want ErrNotFound", err)
+	}
+}
+
+// TestGCPReplication checks global secrets get automatic replication and
+// regional secrets get none, which Secret Manager doesn't allow for them.
+func TestGCPReplication(t *testing.T) {
+	for _, location := range []string{"", "australia-southeast1"} {
+		g, f := newTestGCPBackend(t)
+		g.location = location
+		ks := Keyspace{Prefix: "cluster", Namespace: "ns", BindingName: "binding"}
+		if _, err := g.Create(context.Background(), ks, "key", []byte("x"), false); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.created.GetReplication() != nil; got != (location == "") {
+			t.Errorf("location %q: replication set = %t, want %t", location, got, location == "")
+		}
+		if location != "" && !strings.HasPrefix(f.name, "projects/test/locations/"+location+"/") {
+			t.Errorf("location %q: created %s, want it under the location", location, f.name)
+		}
 	}
 }

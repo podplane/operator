@@ -76,9 +76,9 @@ to `cluster.id`. `cluster.oidc` holds the cluster's OIDC settings;
 `cluster.oidc.client_id` defaults to `cluster.id` when omitted. Zot receives its
 OIDC configuration separately through the registry chart.
 Each secrets provider has safe fields such as `kind`,
-`object_type`, `region`, `project_id`, `location`, `address`, `mount_path`,
-`ca_cert`, `auth_path`, or `operator_role`. Secret material must not be placed
-inline.
+`object_type`, `region`, `recovery_window_days`, `project_id`, `location`,
+`address`, `mount_path`, `ca_cert`, `auth_path`, or `operator_role`. Secret
+material must not be placed inline.
 
 Bindings may omit `spec.providerName` to follow `secrets.default_provider` on every
 reconciliation. Explicit names stay pinned to that provider. The resolved name and
@@ -94,6 +94,14 @@ through its own cluster-scoped identity, while the operator uses a separate iden
 for secret lifecycle operations. Applications are authorized through Kubernetes
 bindings, not per-workload Google IAM. Raw SecretProviderClasses remain an
 administrator escape hatch, enforced by the components chart's admission policy.
+
+With an AWS Secrets Manager backend (`kind: aws`, `object_type: secretsmanager`),
+deleting a key schedules its deletion in AWS. The key stays restorable for the
+provider's `recovery_window_days`: 7 to 30 days, as AWS allows, defaulting to 30.
+The operator rejects the setting on any other provider. AWS Parameter Store
+(`object_type: ssmparameter`) has no conditional write, so `update` checks that the
+parameter exists and then overwrites it: a parameter destroyed between those two
+calls is recreated by the update. Stop other writers before destroying a key.
 
 Vault/OpenBao providers authenticate with Kubernetes/JWT auth. The operator uses
 its own pod service account token, logs in at `auth_path` (default

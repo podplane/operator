@@ -91,7 +91,9 @@ func TestPollPublishesValidRotation(t *testing.T) {
 		t.Fatalf("load initial bundle: %v", err)
 	}
 	cache := cachev3.NewLinearCache(resourcev3.SecretType)
-	cache.SetResources(resources)
+	if err := cache.SetResources(resources); err != nil {
+		t.Fatalf("set initial resources: %v", err)
+	}
 	initialKey := resourceKey(t, cache, name)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -112,7 +114,9 @@ func TestPollRetainsLastGoodRotation(t *testing.T) {
 		t.Fatalf("load initial bundle: %v", err)
 	}
 	cache := cachev3.NewLinearCache(resourcev3.SecretType)
-	cache.SetResources(resources)
+	if err := cache.SetResources(resources); err != nil {
+		t.Fatalf("set initial resources: %v", err)
+	}
 	initialKey := resourceKey(t, cache, name)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -150,7 +154,9 @@ func TestPollIsolatesDomainFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			cache := cachev3.NewLinearCache(resourcev3.SecretType)
-			cache.SetResources(resources)
+			if err := cache.SetResources(resources); err != nil {
+				t.Fatalf("set initial resources: %v", err)
+			}
 			first, retained := resourceKey(t, cache, "one"), resourceKey(t, cache, "two")
 			switch failure {
 			case "missing":

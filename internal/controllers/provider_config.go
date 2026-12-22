@@ -17,6 +17,9 @@ type ProviderConfig struct {
 	ObjectType string `json:"object_type,omitempty"` // object type for secrets-store-csi-provider-aws.
 	// for ObjectType, "secretsmanager" is the default, "ssmparameter" is for AWS Parameter Store.
 	Region string `json:"region,omitempty"` // AWS region for provider API calls.
+	// RecoveryWindowDays is how long an archived Secrets Manager secret stays
+	// restorable: 7 to 30 days, or 0 for the AWS default of 30.
+	RecoveryWindowDays int64 `json:"recovery_window_days,omitempty"`
 
 	// GCP options
 	ProjectID string `json:"project_id,omitempty"` // GCP project ID used in generated Secret Manager resource names.

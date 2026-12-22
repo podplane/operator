@@ -196,7 +196,7 @@ func backend(ctx context.Context, name string, p controllers.ProviderConfig) (se
 		if p.ObjectType == "ssmparameter" {
 			return secretsbackend.NewAWSParameterStoreBackend(ctx, name, p.Region)
 		}
-		return secretsbackend.NewAWSSecretsManagerBackend(ctx, name, p.Region, 0)
+		return secretsbackend.NewAWSSecretsManagerBackend(ctx, name, p.Region, p.RecoveryWindowDays)
 	case "gcp":
 		return secretsbackend.NewGCPSecretManagerBackend(ctx, name, p.ProjectID, p.Location)
 	case "memory":

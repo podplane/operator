@@ -111,7 +111,9 @@ func Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("load initial SDS resources: %w", err)
 	}
-	cache.SetResources(resources)
+	if err := cache.SetResources(resources); err != nil {
+		return fmt.Errorf("publish initial SDS resources: %w", err)
+	}
 	listener, err := listen(socket)
 	if err != nil {
 		return err

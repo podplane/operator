@@ -184,3 +184,30 @@ func TestLoadTrustBundleSync(t *testing.T) {
 		})
 	}
 }
+
+// TestLoadRecoveryWindowDays accepts AWS's 7 to 30 day Secrets Manager
+// recovery window and rejects other values and other provider kinds.
+func TestLoadRecoveryWindowDays(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		ok       bool
+	}{
+		{`{"kind":"aws","recovery_window_days":7}`, true},
+		{`{"kind":"aws","object_type":"secretsmanager","recovery_window_days":30}`, true},
+		{`{"kind":"aws"}`, true},
+		{`{"kind":"aws","recovery_window_days":6}`, false},
+		{`{"kind":"aws","recovery_window_days":31}`, false},
+		{`{"kind":"aws","object_type":"ssmparameter","recovery_window_days":7}`, false},
+		{`{"kind":"gcp","recovery_window_days":7}`, false},
+	} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		contents := `{"cluster":{"id":"test-cluster"},"secrets":{"providers":{"aws":` + tc.provider + `}}}`
+		if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(path)
+		if (err == nil) != tc.ok {
+			t.Errorf("Load(%s) error = %v, want ok=%t", tc.provider, err, tc.ok)
+		}
+	}
+}

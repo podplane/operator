@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	secretmanagerpb "cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"google.golang.org/api/iterator"
+	"google.golang.org/api/option"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 )
@@ -23,9 +25,15 @@ type GCPSecretManagerBackend struct {
 	client                    *secretmanager.Client
 }
 
-// NewGCPSecretManagerBackend creates a Google Secret Manager backend.
+// NewGCPSecretManagerBackend creates a Google Secret Manager backend. With a
+// location, it uses regional secrets, which only that location's regional
+// endpoint serves.
 func NewGCPSecretManagerBackend(ctx context.Context, name, projectID, location string) (*GCPSecretManagerBackend, error) {
-	c, err := secretmanager.NewClient(ctx)
+	var opts []option.ClientOption
+	if location != "" {
+		opts = append(opts, option.WithEndpoint("secretmanager."+location+".rep.googleapis.com:443"))
+	}
+	c, err := secretmanager.NewClient(ctx, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +62,8 @@ func (g *GCPSecretManagerBackend) versionName(id string) string {
 	return g.secretName(id) + "/versions/latest"
 }
 
-// Create creates a new secret and initial version.
+// Create creates a new secret and initial version. If the version can't be
+// added, it deletes the empty secret it just created and returns that error.
 func (g *GCPSecretManagerBackend) Create(ctx context.Context, ks Keyspace, key string, value []byte, binary bool) (Entry, error) {
 	if err := ValidateValue(value, binary); err != nil {
 		return Entry{}, err
@@ -63,7 +72,12 @@ func (g *GCPSecretManagerBackend) Create(ctx context.Context, ks Keyspace, key s
 	if err != nil {
 		return Entry{}, err
 	}
-	_, err = g.client.CreateSecret(ctx, &secretmanagerpb.CreateSecretRequest{Parent: g.parent(), SecretId: id, Secret: &secretmanagerpb.Secret{Replication: &secretmanagerpb.Replication{Replication: &secretmanagerpb.Replication_Automatic_{Automatic: &secretmanagerpb.Replication_Automatic{}}}, Labels: map[string]string{"podplane-cluster-prefix": ks.Prefix, "podplane-namespace": ks.Namespace, "podplane-binding": ks.BindingName}}})
+	secret := &secretmanagerpb.Secret{Labels: map[string]string{"podplane-cluster-prefix": ks.Prefix, "podplane-namespace": ks.Namespace, "podplane-binding": ks.BindingName}}
+	if g.location == "" {
+		// Regional secrets live only in their location and take no replication policy.
+		secret.Replication = &secretmanagerpb.Replication{Replication: &secretmanagerpb.Replication_Automatic_{Automatic: &secretmanagerpb.Replication_Automatic{}}}
+	}
+	created, err := g.client.CreateSecret(ctx, &secretmanagerpb.CreateSecretRequest{Parent: g.parent(), SecretId: id, Secret: secret})
 	if err != nil && grpcstatus.Code(err) != codes.AlreadyExists {
 		return Entry{}, err
 	}
@@ -87,9 +101,21 @@ func (g *GCPSecretManagerBackend) Create(ctx context.Context, ks Keyspace, key s
 	// an empty existing object may belong to a creator still adding its version.
 	_, err = g.client.AddSecretVersion(ctx, &secretmanagerpb.AddSecretVersionRequest{Parent: g.secretName(id), Payload: &secretmanagerpb.SecretPayload{Data: value}})
 	if err != nil {
+		if rollbackErr := g.rollbackCreate(ctx, id, created.GetEtag()); rollbackErr != nil {
+			return Entry{}, fmt.Errorf("%w (secret %q was left awaiting initialization: rollback failed: %v)", err, key, rollbackErr)
+		}
 		return Entry{}, err
 	}
 	return Entry{Key: key, Status: StatusActive, BackendPath: id}, nil
+}
+
+// rollbackCreate deletes a secret object this backend just created but could
+// not initialize, so it doesn't stay awaiting initialization forever. It runs
+// even if ctx was cancelled, and the ETag stops it deleting a changed object.
+func (g *GCPSecretManagerBackend) rollbackCreate(ctx context.Context, id, etag string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	return g.client.DeleteSecret(ctx, &secretmanagerpb.DeleteSecretRequest{Name: g.secretName(id), Etag: etag})
 }
 
 // Update adds a new secret version.
@@ -215,15 +241,25 @@ func (g *GCPSecretManagerBackend) ArchiveAll(ctx context.Context, ks Keyspace) e
 	return nil
 }
 
-// Restore enables the latest secret version.
+// Restore enables the latest secret version. It resolves the latest alias
+// first and enables that version by its own name, guarded by its ETag, and
+// leaves an already enabled version alone.
 func (g *GCPSecretManagerBackend) Restore(ctx context.Context, ks Keyspace, key string) (Entry, error) {
 	id, err := ks.GCPSecretID(key)
 	if err != nil {
 		return Entry{}, err
 	}
-	_, err = g.client.EnableSecretVersion(ctx, &secretmanagerpb.EnableSecretVersionRequest{Name: g.versionName(id)})
+	latest, err := g.client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: g.versionName(id)})
 	if err != nil {
+		if grpcstatus.Code(err) == codes.NotFound {
+			return Entry{}, ErrNotFound
+		}
 		return Entry{}, err
+	}
+	if latest.State != secretmanagerpb.SecretVersion_ENABLED {
+		if _, err := g.client.EnableSecretVersion(ctx, &secretmanagerpb.EnableSecretVersionRequest{Name: latest.Name, Etag: latest.Etag}); err != nil {
+			return Entry{}, err
+		}
 	}
 	return Entry{Key: key, Status: StatusActive, BackendPath: id}, nil
 }

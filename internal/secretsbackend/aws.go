@@ -175,14 +175,25 @@ func (a *AWSSecretsManagerBackend) ArchiveAll(ctx context.Context, ks Keyspace) 
 	return nil
 }
 
-// Restore restores a scheduled-for-deletion secret.
+// Restore restores a scheduled-for-deletion secret. Restoring an active
+// secret succeeds without changing it, because RestoreSecret rejects a
+// secret that isn't scheduled for deletion.
 func (a *AWSSecretsManagerBackend) Restore(ctx context.Context, ks Keyspace, key string) (Entry, error) {
 	p, err := ks.SlashPath(key)
 	if err != nil {
 		return Entry{}, err
 	}
-	_, err = a.client.RestoreSecret(ctx, &sm.RestoreSecretInput{SecretId: aws.String(p)})
+	secret, err := a.client.DescribeSecret(ctx, &sm.DescribeSecretInput{SecretId: aws.String(p)})
 	if err != nil {
+		if awsErrorCode(err) == "ResourceNotFoundException" {
+			return Entry{}, ErrNotFound
+		}
+		return Entry{}, err
+	}
+	if secret.DeletedDate == nil {
+		return Entry{Key: key, Status: StatusActive, BackendPath: p}, nil
+	}
+	if _, err := a.client.RestoreSecret(ctx, &sm.RestoreSecretInput{SecretId: aws.String(p)}); err != nil {
 		return Entry{}, err
 	}
 	return Entry{Key: key, Status: StatusActive, BackendPath: p}, nil
@@ -252,7 +263,9 @@ func (a *AWSParameterStoreBackend) Create(ctx context.Context, ks Keyspace, key 
 	return Entry{Key: key, Status: StatusActive, BackendPath: p}, nil
 }
 
-// Update overwrites an existing Parameter Store parameter.
+// Update overwrites an existing Parameter Store parameter. PutParameter has no
+// conditional write (only Overwrite), so update-only is a read then an
+// overwrite: a parameter destroyed between the two is recreated by the write.
 func (a *AWSParameterStoreBackend) Update(ctx context.Context, ks Keyspace, key string, value []byte, binary bool) (Entry, error) {
 	if err := ValidateValue(value, binary); err != nil {
 		return Entry{}, err
